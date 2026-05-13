@@ -1,5 +1,3 @@
-"""FastAPI-based stub server for KSeF API testing."""
-
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -49,14 +47,14 @@ def create_app() -> FastAPI:
             "version": "1.0.0",
             "description": "Mock KSeF API for testing ksef-py",
             "endpoints": {
-                "auth": "/v1/auth/token",
-                "send": "/v1/invoices/send",
-                "status": "/v1/invoices/{ksef_number}/status",
-                "download": "/v1/invoices/{ksef_number}/download",
+                "auth": "/v2/auth/token",
+                "send": "/v2/invoices/send",
+                "status": "/v2/invoices/{ksef_number}/status",
+                "download": "/v2/invoices/{ksef_number}/download",
             },
         }
 
-    @app.post("/v1/auth/token")
+    @app.post("/v2/auth/token")
     async def generate_token(request: TokenRequest) -> dict[str, str]:
         """Mock token generation endpoint."""
         if len(request.nip) != 10 or not request.nip.isdigit():
@@ -75,7 +73,7 @@ def create_app() -> FastAPI:
             "session_token": f"session_{uuid.uuid4().hex[:8]}",
         }
 
-    @app.post("/v1/invoices/send")
+    @app.post("/v2/invoices/send")
     async def send_invoice(
         invoice_request: InvoiceRequest,
         authorization: str = Header(...),
@@ -112,7 +110,7 @@ def create_app() -> FastAPI:
             "processing_description": "Invoice submitted successfully",
         }
 
-    @app.get("/v1/invoices/{ksef_number:path}/status")
+    @app.get("/v2/invoices/{ksef_number:path}/status")
     async def get_invoice_status(
         ksef_number: str,
         authorization: str = Header(...),
@@ -133,10 +131,10 @@ def create_app() -> FastAPI:
             "processing_code": invoice_data.get("processing_code"),
             "processing_description": invoice_data.get("processing_description"),
             "acquisition_timestamp": invoice_data["timestamp"],
-            "download_url": f"/v1/invoices/{ksef_number}/download",
+            "download_url": f"/v2/invoices/{ksef_number}/download",
         }
 
-    @app.get("/v1/invoices/{ksef_number:path}/download")
+    @app.get("/v2/invoices/{ksef_number:path}/download")
     async def download_invoice(
         ksef_number: str,
         format: str = "pdf",

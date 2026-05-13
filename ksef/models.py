@@ -1,5 +1,3 @@
-"""Pydantic models for KSeF API data structures."""
-
 from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
@@ -170,11 +168,11 @@ class KsefConfiguration(BaseModel):
 # Default configurations for different environments
 KSEF_CONFIGS = {
     KsefEnvironment.TEST: KsefConfiguration(
-        base_url="https://ksef-test.mf.gov.pl/api",
+        base_url="https://ksef-test.mf.gov.pl/api/v2",
         soap_url="https://ksef-test.mf.gov.pl/services",
     ),
     KsefEnvironment.PROD: KsefConfiguration(
-        base_url="https://ksef.mf.gov.pl/api",
+        base_url="https://ksef.mf.gov.pl/api/v2",
         soap_url="https://ksef.mf.gov.pl/services",
     ),
 }

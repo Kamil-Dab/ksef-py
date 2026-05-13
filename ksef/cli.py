@@ -1,5 +1,3 @@
-"""Command-line interface for ksef-py."""
-
 import asyncio
 import sys
 from pathlib import Path
@@ -272,8 +270,8 @@ def stub_server(ctx: click.Context, host: str, port: int) -> None:
 
         console.print(f"🚀 Starting KSeF stub server on {host}:{port}")
         console.print("📚 Available endpoints:")
-        console.print("  POST /v1/auth/token - Generate test token")
-        console.print("  POST /v1/invoices/send - Send invoice (mock)")
+        console.print("  POST /v2/auth/token - Generate test token")
+        console.print("  POST /v2/invoices/send - Send invoice (mock)")
         console.print("  GET /v1/invoices/{id}/status - Check status (mock)")
         console.print("  GET /v1/invoices/{id}/download - Download invoice (mock)")
         console.print("\n🛑 Press Ctrl+C to stop")

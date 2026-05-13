@@ -90,9 +90,9 @@ class TestKsefClient:
 
         # Configure the mock to return different responses for different calls
         def post_side_effect(*args, **kwargs):
-            if "/v1/auth/token" in str(args):
+            if "/v2/auth/token" in str(args):
                 return token_response
-            elif "/v1/invoices/send" in str(args):
+            elif "/v2/invoices/send" in str(args):
                 return send_response
             return AsyncMock()
 
