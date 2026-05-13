@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "ksef-py"
-version = "0.0.1a1"
+version = "0.1.0a2"
 description = "Modern Python SDK + CLI for Poland's National e-Invoice System (KSeF)"
 authors = ["Kamil"]
 readme = "README.md"

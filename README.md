@@ -10,6 +10,8 @@
 
 > ⚠️ **Important**: KSeF will become **mandatory for large taxpayers on 1 February 2026, and for everyone else on 1 April 2026**. Start your integration now!
 
+> 🚧 **Alpha status (v0.1.0a2)**: The KSeF API v2 auth and send flows are scaffolded with placeholder values for the encryption layer (RSA key wrap, AES invoice payload). The library is fully functional against the bundled stub server, but real-API submission will not work until the encryption layer lands. See [CHANGELOG.md](CHANGELOG.md).
+
 ## 🚀 Quick Start
 
 ```bash
