@@ -1,5 +1,3 @@
-"""Exception classes for ksef-py."""
-
 from typing import Any, Optional
 
 

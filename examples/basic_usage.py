@@ -1,10 +1,3 @@
-#!/usr/bin/env python3
-"""
-Basic usage example for ksef-py SDK.
-
-This example demonstrates the core functionality of the KSeF Python SDK.
-"""
-
 import asyncio
 from pathlib import Path
 

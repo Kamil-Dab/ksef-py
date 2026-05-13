@@ -1,11 +1,3 @@
-#!/usr/bin/env python3
-"""
-Script to update KSeF XSD schemas from the official Ministry of Finance sources.
-
-This script downloads the latest XSD schemas and generates Pydantic models
-from them for use in the ksef-py SDK.
-"""
-
 import asyncio
 import hashlib
 import json
@@ -231,7 +223,7 @@ async def main():
     try:
         # Download schemas for both environments
         downloaded_any = False
-        
+
         for env in ["test", "prod"]:
             console.print(f"\n📥 Downloading {env.upper()} environment schemas...")
 
@@ -243,7 +235,7 @@ async def main():
                 console.print("   - URLs have changed")
                 console.print("   - Schemas not publicly available")
                 console.print("   - Network issues")
-                
+
                 # Create placeholder schemas for development
                 create_placeholder_schemas(env)
                 continue
@@ -281,16 +273,16 @@ def create_placeholder_schemas(env: str) -> None:
     """Create placeholder schemas for development when real ones aren't available."""
     env_dir = SCHEMAS_DIR / env
     env_dir.mkdir(parents=True, exist_ok=True)
-    
+
     # Create a basic placeholder XSD
     placeholder_xsd = '''<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
            targetNamespace="http://ksef.mf.gov.pl/"
            elementFormDefault="qualified">
-    
+
     <!-- Placeholder KSeF Schema -->
     <!-- This is a development placeholder until real schemas are available -->
-    
+
     <xs:element name="Invoice">
         <xs:complexType>
             <xs:sequence>
@@ -301,21 +293,21 @@ def create_placeholder_schemas(env: str) -> None:
             </xs:sequence>
         </xs:complexType>
     </xs:element>
-    
+
     <xs:complexType name="SellerType">
         <xs:sequence>
             <xs:element name="TaxID" type="xs:string"/>
             <xs:element name="Name" type="xs:string"/>
         </xs:sequence>
     </xs:complexType>
-    
+
     <xs:complexType name="BuyerType">
         <xs:sequence>
             <xs:element name="TaxID" type="xs:string"/>
             <xs:element name="Name" type="xs:string"/>
         </xs:sequence>
     </xs:complexType>
-    
+
 </xs:schema>'''
 
     # Save placeholder schemas
@@ -323,7 +315,7 @@ def create_placeholder_schemas(env: str) -> None:
         schema_path = env_dir / schema_name
         schema_path.write_text(placeholder_xsd)
         console.print(f"📝 Created placeholder: {schema_path}")
-    
+
     # Create manifest
     manifest = {
         "environment": env,
@@ -339,7 +331,7 @@ def create_placeholder_schemas(env: str) -> None:
         },
         "note": "These are placeholder schemas for development. Replace with real KSeF schemas when available."
     }
-    
+
     manifest_path = env_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2))
     console.print(f"📄 Created manifest: {manifest_path}")
