@@ -148,6 +148,16 @@ base_url = "https://ksef.mf.gov.pl/api"
 timeout = 60
 ```
 
+### KSeF Environments
+
+| Environment | Base URL | Status | Auth |
+|---|---|---|---|
+| Production (`prod`) | `https://ksef.mf.gov.pl/api/v2` | Operational | Real credentials required |
+| Pre-production (`demo`) | `https://ksef-demo.mf.gov.pl/api/v2` | Operational | Real credentials, no legal effect |
+| Test (`test`) | `https://ksef-test.mf.gov.pl/api/v2` | Available from 30 Sept 2025 | Test / self-signed credentials |
+
+Source: [CIRFMF/ksef-docs](https://github.com/CIRFMF/ksef-docs)
+
 ## 🏗️ Architecture
 
 ```mermaid
@@ -287,6 +297,30 @@ jobs:
     - name: Validate invoices
       run: |
         find invoices/ -name "*.xml" -exec ksef validate {} \;
+```
+
+## 🧯 Troubleshooting
+
+### `SyntaxError: 'await' outside function` (Python REPL)
+You can't use `await` directly in the REPL. Either wrap calls in `asyncio.run(...)`, or use the synchronous methods: `send_invoice_sync`, `get_status_sync`, `download_sync`.
+
+### `FileNotFoundError` when loading invoice XML
+`Path("invoice.xml").read_text()` resolves relative to the current working directory. Use an absolute path, or `Path(__file__).parent / "invoice.xml"` when running from a script.
+
+### Token directory doesn't exist
+`token_path` doesn't auto-create its parent directory. Create it once before initializing the client:
+
+```python
+from pathlib import Path
+(Path.home() / ".ksef").mkdir(exist_ok=True)
+```
+
+### `307 Temporary Redirect` from the KSeF test API
+The official test environment (`ksef-test.mf.gov.pl`) intermittently returns 307 on POST. For reliable local development, point the client at the bundled stub server:
+
+```bash
+poetry run ksef stub-server --port 8000
+export KSEF_BASE_URL=http://localhost:8000
 ```
 
 ## 🤝 Contributing

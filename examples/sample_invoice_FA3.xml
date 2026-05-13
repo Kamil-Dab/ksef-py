@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Faktura xmlns="http://ksef.mf.gov.pl/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <!-- Nagłówek faktury -->
+    <Naglowek>
+        <KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+        <WariantFormularza>3</WariantFormularza>
+        <DataWytworzeniaFa>2024-01-15T10:30:00Z</DataWytworzeniaFa>
+        <SystemInfo>ksef-py v1.0.0</SystemInfo>
+    </Naglowek>
+    
+    <!-- Podmiot wystawiający fakturę -->
+    <Podmiot1>
+        <DaneIdentyfikacyjne>
+            <NIP>1234567890</NIP>
+            <Nazwa>Przykładowa Firma Sp. z o.o.</Nazwa>
+        </DaneIdentyfikacyjne>
+        <Adres>
+            <KodKraju>PL</KodKraju>
+            <Wojewodztwo>mazowieckie</Wojewodztwo>
+            <Powiat>warszawski</Powiat>
+            <Gmina>Warszawa</Gmina>
+            <Ulica>Marszałkowska</Ulica>
+            <NrDomu>123</NrDomu>
+            <NrLokalu>45</NrLokalu>
+            <Miejscowosc>Warszawa</Miejscowosc>
+            <KodPocztowy>00-001</KodPocztowy>
+        </Adres>
+        <AdresEmail>faktura@przykladowa-firma.pl</AdresEmail>
+    </Podmiot1>
+    
+    <!-- Podmiot otrzymujący fakturę -->
+    <Podmiot2>
+        <DaneIdentyfikacyjne>
+            <NIP>9876543210</NIP>
+            <Nazwa>Klient ABC Sp. z o.o.</Nazwa>
+        </DaneIdentyfikacyjne>
+        <Adres>
+            <KodKraju>PL</KodKraju>
+            <Wojewodztwo>śląskie</Wojewodztwo>
+            <Powiat>katowicki</Powiat>
+            <Gmina>Katowice</Gmina>
+            <Ulica>Warszawska</Ulica>
+            <NrDomu>67</NrDomu>
+            <Miejscowosc>Katowice</Miejscowosc>
+            <KodPocztowy>40-001</KodPocztowy>
+        </Adres>
+    </Podmiot2>
+    
+    <!-- Dane faktury -->
+    <Fa>
+        <KodWaluty>PLN</KodWaluty>
+        <P_1>2024-01-15</P_1> <!-- Data wystawienia -->
+        <P_2>FA/2024/001</P_2> <!-- Numer faktury -->
+        <P_6>2024-01-15</P_6> <!-- Data sprzedaży -->
+        <P_13_1>1230.00</P_13_1> <!-- Wartość netto -->
+        <P_14_1>283.90</P_14_1> <!-- Kwota VAT -->
+        <P_15>1513.90</P_15> <!-- Wartość brutto -->
+        
+        <!-- Stawki VAT -->
+        <P_13_2_1>1000.00</P_13_2_1> <!-- Podstawa opodatkowania 23% -->
+        <P_14_2_1>230.00</P_14_2_1> <!-- Kwota VAT 23% -->
+        <P_13_3_1>200.00</P_13_3_1> <!-- Podstawa opodatkowania 8% -->
+        <P_14_3_1>16.00</P_14_3_1> <!-- Kwota VAT 8% -->
+        <P_13_4_1>30.00</P_13_4_1> <!-- Podstawa opodatkowania 5% -->
+        <P_14_4_1>1.50</P_14_4_1> <!-- Kwota VAT 5% -->
+        
+        <!-- Pozycje faktury -->
+        <FaWiersz>
+            <NrWiersza>1</NrWiersza>
+            <P_7>Usługi informatyczne</P_7>
+            <P_8A>szt.</P_8A>
+            <P_8B>1.00</P_8B>
+            <P_9A>1000.00</P_9A>
+            <P_11>1000.00</P_11>
+            <P_12>23</P_12>
+        </FaWiersz>
+        
+        <FaWiersz>
+            <NrWiersza>2</NrWiersza>
+            <P_7>Książki techniczne</P_7>
+            <P_8A>szt.</P_8A>
+            <P_8B>10.00</P_8B>
+            <P_9A>20.00</P_9A>
+            <P_11>200.00</P_11>
+            <P_12>8</P_12>
+        </FaWiersz>
+        
+        <FaWiersz>
+            <NrWiersza>3</NrWiersza>
+            <P_7>Artykuły spożywcze</P_7>
+            <P_8A>kg</P_8A>
+            <P_8B>5.00</P_8B>
+            <P_9A>6.00</P_9A>
+            <P_11>30.00</P_11>
+            <P_12>5</P_12>
+        </FaWiersz>
+        
+        <!-- Sposób płatności -->
+        <P_16>2</P_16> <!-- Przelew -->
+        <P_17>2024-01-30</P_17> <!-- Termin płatności -->
+        <P_18>1513.90</P_18> <!-- Kwota do zapłaty -->
+        <P_19>PLN</P_19> <!-- Waluta -->
+        
+        <!-- Dane do przelewu -->
+        <P_20>12 3456 7890 1234 5678 9012 3456</P_20> <!-- Numer konta -->
+        <P_21>Bank Przykładowy S.A.</P_21> <!-- Nazwa banku -->
+        
+        <!-- Podpis -->
+        <P_23>Jan Kowalski</P_23> <!-- Osoba upoważniona -->
+        <Adnotacje>
+            <P_22>Faktura wystawiona zgodnie z przepisami ustawy o VAT</P_22>
+        </Adnotacje>
+    </Fa>
+    
+    <!-- Stopka -->
+    <Stopka>
+        <InformacjeSystemowe>
+            <DataUtworzenia>2024-01-15T10:30:00Z</DataUtworzenia>
+            <NazwaSystemu>ksef-py</NazwaSystemu>
+            <WersjaSystemu>1.0.0</WersjaSystemu>
+        </InformacjeSystemowe>
+    </Stopka>
+</Faktura> 
