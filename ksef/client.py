@@ -39,6 +39,7 @@ T = TypeVar("T")
 
 FA3_FORM_CODE = {"systemCode": "FA (3)", "schemaVersion": "1-0E", "value": "FA"}
 KSEF_NUMBER = re.compile(r"\d{10}-\d{8}-[0-9A-F]{6}-?[0-9A-F]{6}-[0-9A-F]{2}")
+REFERENCE_NUMBER = re.compile(r"[0-9A-Za-z-]+")
 INVOICE_NOT_YET_AVAILABLE = "21165"
 TOKEN_EXPIRY_MARGIN = timedelta(minutes=1)
 MAX_RATE_LIMIT_RETRIES = 3
@@ -152,14 +153,14 @@ class KsefClient:
     ) -> InvoiceStatus:
         """Get the processing status of a sent invoice."""
         response = await self._authorized(
-            "GET", f"/sessions/{session_reference}/invoices/{invoice_reference}"
+            "GET", _sent_invoice_path(session_reference, invoice_reference)
         )
         return InvoiceStatus.model_validate_json(response.content)
 
     async def get_upo(self, session_reference: str, invoice_reference: str) -> bytes:
         """Get the official receipt (UPO) of an accepted invoice, as XML."""
         response = await self._authorized(
-            "GET", f"/sessions/{session_reference}/invoices/{invoice_reference}/upo"
+            "GET", _sent_invoice_path(session_reference, invoice_reference) + "/upo"
         )
         return response.content
 
@@ -429,6 +430,13 @@ class KsefClient:
                 f"KSeF did not finish {operation} within {self._poll_timeout} s"
             )
         await asyncio.sleep(self._poll_interval)
+
+
+def _sent_invoice_path(session_reference: str, invoice_reference: str) -> str:
+    for reference in (session_reference, invoice_reference):
+        if not REFERENCE_NUMBER.fullmatch(reference):
+            raise ValueError(f"Invalid reference number: {reference}")
+    return f"/sessions/{session_reference}/invoices/{invoice_reference}"
 
 
 def _is_valid(token: TokenInfo | None) -> bool:

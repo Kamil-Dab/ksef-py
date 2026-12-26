@@ -234,6 +234,16 @@ async def test_malformed_ksef_number(client, number):
         await client.get_invoice(number)
 
 
+@pytest.mark.parametrize("reference", ["", "..", "../../tokens", "a/b", "a?b", "a%2Fb"])
+async def test_malformed_reference(client, reference):
+    intercept = Intercept(client, lambda method, path: None)
+    for method in (client.get_invoice_status, client.get_upo):
+        for references in ((reference, "ABC-1"), ("ABC-1", reference)):
+            with pytest.raises(ValueError, match="Invalid reference number"):
+                await method(*references)
+    assert intercept.requests == []
+
+
 async def test_forbidden(client):
     problem = {"detail": "Brak uprawnień", "reasonCode": "missing-permissions"}
     Intercept(

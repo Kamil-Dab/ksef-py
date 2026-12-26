@@ -31,7 +31,7 @@ def run(stub_url):
         "KSEF_NIP": NIP,
         "KSEF_TOKEN": "token",
         "KSEF_BASE_URL": stub_url,
-        "COLUMNS": "200",
+        "COLUMNS": "250",
     }
     return lambda *args: CliRunner(env=env).invoke(main, [str(a) for a in args])
 
@@ -56,6 +56,21 @@ def test_whole_workflow(run, tmp_path):
     assert duplicate.exit_code == 1
     assert "Duplikat faktury" in duplicate.output
     assert "session_reference" in duplicate.output
+
+
+def test_names_from_invoices_are_printed_literally(run, tmp_path):
+    name = "[link=https://evil.example]ACME[/link] [/red]"
+    invoice = tmp_path / "invoice.xml"
+    invoice.write_text(
+        SAMPLE_INVOICE.read_text("utf-8")
+        .replace("FV/2026/02/001", "FV/MARKUP")
+        .replace("Przykładowy Klient Sp. z o.o.", name),
+        "utf-8",
+    )
+    assert run("send", invoice).exit_code == 0
+    result = run("list")
+    assert result.exit_code == 0
+    assert name in result.output
 
 
 def test_send_refuses_invalid_invoice(run, tmp_path):

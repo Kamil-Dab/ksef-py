@@ -16,8 +16,9 @@ from ksef.exceptions import KsefError
 from ksef.models import KsefEnvironment, SubjectType
 from ksef.validation import validate_invoice
 
-console = Console()
-errors = Console(stderr=True)
+# Invoices contain text written by other companies, so never read it as markup.
+console = Console(markup=False)
+errors = Console(stderr=True, markup=False)
 
 XML_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
 OUTPUT_FILE = click.Path(dir_okay=False, path_type=Path)
@@ -66,11 +67,11 @@ def ksef_command(
         try:
             asyncio.run(run())
         except (KsefError, ValueError) as e:
-            errors.print(f"Error: {e}", style="red", markup=False)
+            errors.print(f"Error: {e}", style="red")
             if isinstance(e, KsefError):
                 for name in ("session_reference", "invoice_reference"):
                     if name in e.details:
-                        errors.print(f"{name}: {e.details[name]}", markup=False)
+                        errors.print(f"{name}: {e.details[name]}")
             sys.exit(1)
 
     return wrapper
@@ -79,7 +80,7 @@ def ksef_command(
 def print_problems(xml_file: Path) -> bool:
     problems = validate_invoice(xml_file.read_bytes())
     for problem in problems:
-        errors.print(problem, style="red", markup=False)
+        errors.print(problem, style="red")
     return bool(problems)
 
 
@@ -105,9 +106,9 @@ async def status(
 ) -> None:
     """Check a sent invoice by the references printed by `send`."""
     result = await client.get_invoice_status(session_reference, invoice_reference)
-    console.print(f"{result.status.code} {result.status.description}", markup=False)
+    console.print(f"{result.status.code} {result.status.description}")
     for detail in result.status.details or []:
-        console.print(detail, markup=False)
+        console.print(detail)
     if result.ksef_number:
         console.print(f"KSeF number: {result.ksef_number}")
 
@@ -122,7 +123,7 @@ async def upo(
 ) -> None:
     """Download the official receipt (UPO) of a sent invoice."""
     output.write_bytes(await client.get_upo(session_reference, invoice_reference))
-    console.print(f"Saved {output}", markup=False)
+    console.print(f"Saved {output}")
 
 
 @main.command()
@@ -134,7 +135,7 @@ async def download(client: KsefClient, ksef_number: str, output: Path | None) ->
     content = await client.get_invoice(ksef_number)
     output = output or Path(f"{ksef_number}.xml")
     output.write_bytes(content)
-    console.print(f"Saved {output}", markup=False)
+    console.print(f"Saved {output}")
 
 
 @main.command("list")
@@ -204,7 +205,7 @@ def stub_server(host: str, port: int) -> None:
 
         from ksef.stub_server import create_app
     except ImportError:
-        errors.print("Run: pip install 'ksef-py[stub]'", style="red", markup=False)
+        errors.print("Run: pip install 'ksef-py[stub]'", style="red")
         sys.exit(1)
 
     console.print(f"export KSEF_BASE_URL=http://{host}:{port}/v2 KSEF_TOKEN=anything")
