@@ -1,28 +1,12 @@
+import json
 import re
-import threading
-import time
 
 import pytest
-import uvicorn
 from click.testing import CliRunner
+from rich.console import Console
 
 from ksef.cli import main
-from ksef.stub_server import create_app
 from tests.conftest import NIP, SAMPLE_INVOICE
-
-
-@pytest.fixture(scope="module")
-def stub_url():
-    """The stub server on a real local port, as started by `ksef stub-server`."""
-    server = uvicorn.Server(uvicorn.Config(create_app(), port=0, log_level="error"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    while not server.started:
-        time.sleep(0.01)
-    port = server.servers[0].sockets[0].getsockname()[1]
-    yield f"http://127.0.0.1:{port}/v2"
-    server.should_exit = True
-    thread.join()
 
 
 @pytest.fixture
@@ -92,3 +76,35 @@ def test_credentials_are_required():
     result = CliRunner().invoke(main, ["list"])
     assert result.exit_code == 2
     assert "--nip" in result.output
+
+
+def test_json_output(run, tmp_path):
+    invoice = tmp_path / "invoice.xml"
+    text = SAMPLE_INVOICE.read_text("utf-8")
+    invoice.write_text(text.replace("FV/2026/02/001", "FV/JSON"), "utf-8")
+
+    sent = json.loads(run("send", invoice, "--json").stdout)
+    references = (sent["session_reference"], sent["invoice_reference"])
+    status = json.loads(run("status", *references, "--json").stdout)
+    assert status["status"]["code"] == 200
+    assert status["ksef_number"] == sent["ksef_number"]
+
+    listed = json.loads(run("list", "--json").stdout)
+    [found] = [i for i in listed["invoices"] if i["invoice_number"] == "FV/JSON"]
+    assert found["ksef_number"] == sent["ksef_number"]
+    assert listed["has_more"] is False
+
+    assert json.loads(run("validate", invoice, "--json").stdout)["valid"] is True
+    invoice.write_text("<not-an-invoice/>")
+    invalid = run("validate", invoice, "--json")
+    assert invalid.exit_code == 1
+    assert json.loads(invalid.stdout)["problems"]
+
+
+def test_narrow_output_keeps_whole_ksef_numbers(run, tmp_path, monkeypatch):
+    invoice = tmp_path / "invoice.xml"
+    text = SAMPLE_INVOICE.read_text("utf-8")
+    invoice.write_text(text.replace("FV/2026/02/001", "FV/NARROW"), "utf-8")
+    number = json.loads(run("send", invoice, "--json").stdout)["ksef_number"]
+    monkeypatch.setattr("ksef.cli.console", Console(markup=False, width=80))
+    assert number in run("list").output

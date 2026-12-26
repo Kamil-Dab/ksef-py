@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: poetry
-      - run: poetry install --extras stub
+      - run: poetry install --all-extras
       - run: poetry run ruff check .
       - run: poetry run ruff format --check .
       - run: poetry run mypy ksef
@@ -35,5 +35,5 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: poetry
-      - run: poetry install --extras stub
+      - run: poetry install --all-extras
       - run: poetry run pytest

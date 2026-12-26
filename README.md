@@ -10,6 +10,7 @@ Async Python client and command-line tool for **KSeF API 2.0**, Poland's Nationa
 - **Send FA(3) invoices** and get their KSeF number and official receipt (UPO)
 - **Download and search** sent and received invoices
 - **Validate offline** against the official FA(3) schema
+- **Connect AI agents** through a built-in MCP server, read-only by default
 - **Develop locally** with a stub server that decrypts and checks requests like KSeF does
 
 Encryption, sign-in, token refresh, status polling and rate limits are handled for you.
@@ -57,6 +58,51 @@ ksef download KSEF_NUMBER
 ksef list --role buyer --from 2026-02-01
 ```
 
+Add `--json` to `send`, `status`, `list` or `validate` for output that scripts and agents can parse. Errors go to stderr and give a non-zero exit code.
+
+## AI agents (MCP)
+
+`ksef mcp` lets Claude, Cursor and other [MCP](https://modelcontextprotocol.io) hosts work with your invoices. It needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
+
+Claude Code:
+
+```bash
+claude mcp add ksef -e KSEF_NIP=5265877635 -e KSEF_TOKEN=... -e KSEF_ENV=test \
+  -- uvx --python 3.12 --from "ksef-py[mcp]" ksef mcp
+```
+
+Claude Desktop, Cursor and other hosts with a JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "ksef": {
+      "command": "uvx",
+      "args": ["--python", "3.12", "--from", "ksef-py[mcp]", "ksef", "mcp"],
+      "env": {
+        "KSEF_NIP": "5265877635",
+        "KSEF_TOKEN": "...",
+        "KSEF_ENV": "test"
+      }
+    }
+  }
+}
+```
+
+Then ask, for example, "Which invoices did I receive last week, and what is the total?"
+
+| Tool | Does |
+|---|---|
+| `list_invoices` | Lists issued or received invoices by date |
+| `get_invoice` | Gets the XML of an invoice |
+| `validate_invoice` | Checks invoice XML offline |
+| `get_invoice_status`, `get_upo` | Checks a sent invoice and gets its receipt |
+| `send_invoice` | Issues an invoice; only with `--allow-send` |
+
+**Sending is off by default.** An invoice issued in `prod` is legally binding, and received invoices contain text written by others, which could try to manipulate an agent. If you add `--allow-send` after `mcp`, keep your host's confirmation for `send_invoice` turned on. For an agent that only reads, also use a KSeF token without permission to issue invoices.
+
+The server has no access to your files, and the KSeF token is not shown to the model. Invoice contents are, so they reach your AI provider.
+
 ## Python API
 
 | Method | Returns |
@@ -103,7 +149,7 @@ Then point the client at it with `KSEF_BASE_URL=http://127.0.0.1:8000/v2`, or `b
 ## Contributing
 
 ```bash
-poetry install --extras stub
+poetry install --all-extras
 poetry run pytest
 poetry run ruff check . && poetry run ruff format --check . && poetry run mypy ksef
 ```

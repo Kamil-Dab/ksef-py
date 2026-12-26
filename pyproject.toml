@@ -7,7 +7,7 @@ readme = "README.md"
 license = "MIT"
 homepage = "https://github.com/Kamil-Dab/ksef-py"
 repository = "https://github.com/Kamil-Dab/ksef-py"
-keywords = ["ksef", "einvoice", "poland", "tax", "api", "sdk"]
+keywords = ["ksef", "einvoice", "poland", "tax", "api", "sdk", "mcp"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -32,9 +32,11 @@ rich = ">=13.0"
 cryptography = ">=43.0"
 fastapi = {version = ">=0.110", optional = true}
 uvicorn = {version = ">=0.23", optional = true}
+mcp = {version = "^2.4", optional = true, python = ">=3.11"}
 
 [tool.poetry.extras]
 stub = ["fastapi", "uvicorn"]
+mcp = ["mcp"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0"
@@ -87,6 +89,11 @@ warn_return_any = true
 [[tool.mypy.overrides]]
 module = ["lxml.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["rpds.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

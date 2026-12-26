@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import json
 import logging
 import sys
 from collections.abc import Callable, Coroutine
@@ -9,7 +10,7 @@ from typing import Any
 
 import click
 from rich.console import Console
-from rich.table import Table
+from rich.table import Column, Table
 
 from ksef import KsefClient, __version__
 from ksef.exceptions import KsefError
@@ -22,6 +23,7 @@ errors = Console(stderr=True, markup=False)
 
 XML_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
 OUTPUT_FILE = click.Path(dir_okay=False, path_type=Path)
+json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON")
 
 
 @click.group()
@@ -67,7 +69,7 @@ def ksef_command(
         try:
             asyncio.run(run())
         except (KsefError, ValueError) as e:
-            errors.print(f"Error: {e}", style="red")
+            errors.print(f"Error: {e}", style="red", soft_wrap=True)
             if isinstance(e, KsefError):
                 for name in ("session_reference", "invoice_reference"):
                     if name in e.details:
@@ -77,21 +79,25 @@ def ksef_command(
     return wrapper
 
 
-def print_problems(xml_file: Path) -> bool:
-    problems = validate_invoice(xml_file.read_bytes())
+def print_problems(problems: list[str]) -> None:
     for problem in problems:
-        errors.print(problem, style="red")
-    return bool(problems)
+        errors.print(problem, style="red", soft_wrap=True)
 
 
 @main.command()
 @click.argument("xml_file", type=XML_FILE)
+@json_option
 @ksef_command
-async def send(client: KsefClient, xml_file: Path) -> None:
+async def send(client: KsefClient, xml_file: Path, as_json: bool) -> None:
     """Validate an FA(3) invoice, send it and wait for its KSeF number."""
-    if print_problems(xml_file):
+    content = xml_file.read_bytes()
+    if problems := validate_invoice(content):
+        print_problems(problems)
         sys.exit(1)
-    sent = await client.send_invoice(xml_file.read_bytes())
+    sent = await client.send_invoice(content)
+    if as_json:
+        click.echo(sent.model_dump_json(indent=2))
+        return
     console.print(f"KSeF number:       {sent.ksef_number}")
     console.print(f"Session reference: {sent.session_reference}")
     console.print(f"Invoice reference: {sent.invoice_reference}")
@@ -100,12 +106,16 @@ async def send(client: KsefClient, xml_file: Path) -> None:
 @main.command()
 @click.argument("session_reference")
 @click.argument("invoice_reference")
+@json_option
 @ksef_command
 async def status(
-    client: KsefClient, session_reference: str, invoice_reference: str
+    client: KsefClient, session_reference: str, invoice_reference: str, as_json: bool
 ) -> None:
     """Check a sent invoice by the references printed by `send`."""
     result = await client.get_invoice_status(session_reference, invoice_reference)
+    if as_json:
+        click.echo(result.model_dump_json(indent=2))
+        return
     console.print(f"{result.status.code} {result.status.description}")
     for detail in result.status.details or []:
         console.print(detail)
@@ -154,6 +164,7 @@ async def download(client: KsefClient, ksef_number: str, output: Path | None) ->
     help="Your company's role on the invoices",
 )
 @click.option("--page", type=click.IntRange(min=0), default=0, show_default=True)
+@json_option
 @ksef_command
 async def list_invoices(
     client: KsefClient,
@@ -161,6 +172,7 @@ async def list_invoices(
     date_to: datetime | None,
     role: str,
     page: int,
+    as_json: bool,
 ) -> None:
     """List invoices by the day KSeF received them."""
     result = await client.query_invoices(
@@ -169,7 +181,16 @@ async def list_invoices(
         subject_type=SubjectType[role.upper()],
         page=page,
     )
-    table = Table("KSeF number", "Invoice", "Issued", "Seller", "Buyer", "Gross")
+    if as_json:
+        click.echo(result.model_dump_json(indent=2))
+        return
+    table = Table(
+        Column("KSeF number", no_wrap=True, min_width=36),
+        *(
+            Column(name, overflow="fold")
+            for name in ("Invoice", "Issued", "Seller", "Buyer", "Gross")
+        ),
+    )
     for invoice in result.invoices:
         table.add_row(
             invoice.ksef_number,
@@ -188,11 +209,37 @@ async def list_invoices(
 
 @main.command()
 @click.argument("xml_file", type=XML_FILE)
-def validate(xml_file: Path) -> None:
+@json_option
+def validate(xml_file: Path, as_json: bool) -> None:
     """Check an invoice against the official FA(3) schema, offline."""
-    if print_problems(xml_file):
+    problems = validate_invoice(xml_file.read_bytes())
+    if as_json:
+        result = {"valid": not problems, "problems": problems}
+        click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    elif problems:
+        print_problems(problems)
+    else:
+        console.print("Valid FA(3) invoice")
+    if problems:
         sys.exit(1)
-    console.print("Valid FA(3) invoice")
+
+
+@main.command()
+@click.option(
+    "--allow-send",
+    is_flag=True,
+    help="Let the agent issue invoices; without it the server is read-only",
+)
+@ksef_command
+async def mcp(client: KsefClient, allow_send: bool) -> None:
+    """Run an MCP server that gives AI agents access to KSeF."""
+    try:
+        from ksef.mcp_server import create_server
+    except ImportError:
+        errors.print("Needs Python 3.11+ and: pip install 'ksef-py[mcp]'", style="red")
+        sys.exit(1)
+
+    await create_server(client, allow_send=allow_send).run_stdio_async()
 
 
 @main.command()

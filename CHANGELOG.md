@@ -14,6 +14,8 @@ First version that works with the real KSeF. Rewritten for KSeF API 2.0; not com
 - Invoice encryption (AES-256-CBC, RSA-OAEP) and waiting for the KSeF number.
 - `get_upo`, `query_invoices` and the `upo` and `list` commands.
 - Offline validation against the official FA(3) schema.
+- MCP server for AI agents: `ksef mcp`, installed with `ksef-py[mcp]`.
+- `--json` output in `send`, `status`, `list` and `validate`.
 - The `demo` environment.
 - End-to-end test against the KSeF TEST environment.
 

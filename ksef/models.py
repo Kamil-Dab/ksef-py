@@ -1,9 +1,10 @@
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict
-from pydantic.alias_generators import to_camel
+from pydantic import BaseModel, model_validator
+from pydantic.alias_generators import to_snake
 
 
 class KsefEnvironment(str, Enum):
@@ -41,7 +42,13 @@ class DateType(str, Enum):
 class ApiModel(BaseModel):
     """Base for models parsed from KSeF's camelCase JSON."""
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    # Not an alias: the MCP SDK would then describe results in camelCase.
+    @model_validator(mode="before")
+    @classmethod
+    def _use_snake_case(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {to_snake(key): value for key, value in data.items()}
+        return data
 
 
 class PublicKeyCertificate(ApiModel):

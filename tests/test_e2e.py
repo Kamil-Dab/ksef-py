@@ -7,6 +7,7 @@ creates a KSeF token for it and uses the client like a real user would.
 import asyncio
 import os
 import random
+import sys
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -152,3 +153,27 @@ async def test_send_and_fetch_invoice(invoice):
                 break
             await asyncio.sleep(2)
         assert [i.ksef_number for i in page.invoices] == [sent.ksef_number]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="mcp needs Python 3.11")
+async def test_agent_sends_and_reads_invoice(invoice):
+    from mcp import Client
+
+    from ksef.mcp_server import create_server
+
+    nip = random_nip()
+    today = datetime.now().date().isoformat()
+    xml = invoice.decode().replace(NIP, nip).replace("2026-02-01</P", f"{today}</P")
+
+    async with (
+        KsefClient(nip, await create_ksef_token(nip)) as client,
+        Client(create_server(client, allow_send=True)) as agent,
+    ):
+        sent = await agent.call_tool("send_invoice", {"xml": xml})
+        assert not sent.is_error, sent.content
+        number = sent.structured_content["ksef_number"]
+        fetched = await agent.call_tool("get_invoice", {"ksef_number": number})
+        assert fetched.content[0].text == xml
+        again = await agent.call_tool("send_invoice", {"xml": xml})
+        assert again.is_error
+        assert "Duplikat" in again.content[0].text
