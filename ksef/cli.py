@@ -1,322 +1,214 @@
 import asyncio
+import functools
+import logging
 import sys
+from collections.abc import Callable, Coroutine
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
 import click
 from rich.console import Console
-from rich.progress import Progress
 from rich.table import Table
 
 from ksef import KsefClient, __version__
 from ksef.exceptions import KsefError
-from ksef.models import InvoiceFormat, KsefEnvironment
+from ksef.models import KsefEnvironment, SubjectType
+from ksef.validation import validate_invoice
 
 console = Console()
+errors = Console(stderr=True)
 
-
-def setup_logging(verbose: bool = False) -> None:
-    """Setup logging configuration."""
-    import logging
-
-    level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-        handlers=[logging.StreamHandler()],
-    )
+XML_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
+OUTPUT_FILE = click.Path(dir_okay=False, path_type=Path)
 
 
 @click.group()
 @click.version_option(version=__version__)
-@click.option("--verbose", "-v", is_flag=True, help="Enable verbose logging")
-@click.pass_context
-def main(ctx: click.Context, verbose: bool) -> None:
-    """ksef-py: Modern Python SDK + CLI for Poland's National e-Invoice System (KSeF)"""
-    ctx.ensure_object(dict)
-    ctx.obj["verbose"] = verbose
-    setup_logging(verbose)
+@click.option("--verbose", "-v", is_flag=True, help="Show HTTP requests")
+def main(verbose: bool) -> None:
+    """Send and download invoices in KSeF, Poland's National e-Invoice System.
+
+    Create a KSeF token in the KSeF taxpayer application and pass it in the
+    KSEF_TOKEN environment variable.
+    """
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
+
+
+def ksef_command(
+    function: Callable[..., Coroutine[Any, Any, None]],
+) -> Callable[..., None]:
+    """Add the connection options and run the command with a connected client."""
+
+    @click.option("--nip", envvar="KSEF_NIP", required=True, help="Company NIP")
+    @click.option(
+        "--token",
+        envvar="KSEF_TOKEN",
+        required=True,
+        help="KSeF token; prefer the KSEF_TOKEN variable over this option",
+    )
+    @click.option(
+        "--env",
+        envvar="KSEF_ENV",
+        type=click.Choice([e.value for e in KsefEnvironment]),
+        default="test",
+        show_default=True,
+    )
+    @click.option("--base-url", envvar="KSEF_BASE_URL", help="Override the API URL")
+    @functools.wraps(function)
+    def wrapper(
+        nip: str, token: str, env: str, base_url: str | None, **kwargs: Any
+    ) -> None:
+        async def run() -> None:
+            async with KsefClient(nip, token, env, base_url=base_url) as client:
+                await function(client, **kwargs)
+
+        try:
+            asyncio.run(run())
+        except (KsefError, ValueError) as e:
+            errors.print(f"Error: {e}", style="red", markup=False)
+            if isinstance(e, KsefError):
+                for name in ("session_reference", "invoice_reference"):
+                    if name in e.details:
+                        errors.print(f"{name}: {e.details[name]}", markup=False)
+            sys.exit(1)
+
+    return wrapper
+
+
+def print_problems(xml_file: Path) -> bool:
+    problems = validate_invoice(xml_file.read_bytes())
+    for problem in problems:
+        errors.print(problem, style="red", markup=False)
+    return bool(problems)
 
 
 @main.command()
-@click.argument("xml_file", type=click.Path(exists=True, path_type=Path))
-@click.option("--nip", required=True, help="Company NIP number")
-@click.option(
-    "--env",
-    type=click.Choice(["test", "prod"]),
-    default="test",
-    help="KSeF environment",
-)
-@click.option(
-    "--token-path", type=click.Path(path_type=Path), help="Path to JWT token file"
-)
-@click.option("--output", "-o", help="Output format (default: show KSeF number)")
-@click.pass_context
-def send(
-    ctx: click.Context,
-    xml_file: Path,
-    nip: str,
-    env: str,
-    token_path: Optional[Path],
-    output: Optional[str],
+@click.argument("xml_file", type=XML_FILE)
+@ksef_command
+async def send(client: KsefClient, xml_file: Path) -> None:
+    """Validate an FA(3) invoice, send it and wait for its KSeF number."""
+    if print_problems(xml_file):
+        sys.exit(1)
+    sent = await client.send_invoice(xml_file.read_bytes())
+    console.print(f"KSeF number:       {sent.ksef_number}")
+    console.print(f"Session reference: {sent.session_reference}")
+    console.print(f"Invoice reference: {sent.invoice_reference}")
+
+
+@main.command()
+@click.argument("session_reference")
+@click.argument("invoice_reference")
+@ksef_command
+async def status(
+    client: KsefClient, session_reference: str, invoice_reference: str
 ) -> None:
-    """Send an invoice XML file to KSeF."""
+    """Check a sent invoice by the references printed by `send`."""
+    result = await client.get_invoice_status(session_reference, invoice_reference)
+    console.print(f"{result.status.code} {result.status.description}", markup=False)
+    for detail in result.status.details or []:
+        console.print(detail, markup=False)
+    if result.ksef_number:
+        console.print(f"KSeF number: {result.ksef_number}")
 
-    async def _send_invoice() -> None:
-        try:
-            # Read XML file
-            console.print(f"📄 Reading invoice: {xml_file}")
-            xml_content = xml_file.read_text(encoding="utf-8")
 
-            # Initialize client
-            client = KsefClient(
-                nip=nip,
-                env=KsefEnvironment(env),
-                token_path=token_path,
-            )
-
-            # Send invoice with progress indicator
-            with Progress() as progress:
-                task = progress.add_task("Sending invoice...", total=None)
-
-                async with client:
-                    ksef_number = await client.send_invoice(
-                        xml_content, filename=xml_file.name
-                    )
-
-                progress.update(task, completed=True)
-
-            # Display result
-            console.print("✅ Invoice sent successfully!")
-            console.print(f"🆔 KSeF Number: [bold green]{ksef_number}[/bold green]")
-
-            # Output to file if requested
-            if output:
-                Path(output).write_text(ksef_number)
-                console.print(f"💾 KSeF number saved to: {output}")
-
-        except KsefError as e:
-            console.print(f"❌ KSeF Error: {e}", style="red")
-            if ctx.obj.get("verbose") and e.details:
-                console.print(f"Details: {e.details}")
-            sys.exit(1)
-        except Exception as e:
-            console.print(f"💥 Unexpected error: {e}", style="red")
-            if ctx.obj.get("verbose"):
-                import traceback
-
-                console.print(traceback.format_exc())
-            sys.exit(1)
-
-    asyncio.run(_send_invoice())
+@main.command()
+@click.argument("session_reference")
+@click.argument("invoice_reference")
+@click.option("--output", "-o", type=OUTPUT_FILE, required=True)
+@ksef_command
+async def upo(
+    client: KsefClient, session_reference: str, invoice_reference: str, output: Path
+) -> None:
+    """Download the official receipt (UPO) of a sent invoice."""
+    output.write_bytes(await client.get_upo(session_reference, invoice_reference))
+    console.print(f"Saved {output}", markup=False)
 
 
 @main.command()
 @click.argument("ksef_number")
-@click.option("--nip", required=True, help="Company NIP number")
+@click.option("--output", "-o", type=OUTPUT_FILE, help="Default: <KSeF number>.xml")
+@ksef_command
+async def download(client: KsefClient, ksef_number: str, output: Path | None) -> None:
+    """Download the XML of an invoice by its KSeF number."""
+    content = await client.get_invoice(ksef_number)
+    output = output or Path(f"{ksef_number}.xml")
+    output.write_bytes(content)
+    console.print(f"Saved {output}", markup=False)
+
+
+@main.command("list")
 @click.option(
-    "--env",
-    type=click.Choice(["test", "prod"]),
-    default="test",
-    help="KSeF environment",
+    "--from",
+    "date_from",
+    type=click.DateTime(["%Y-%m-%d"]),
+    help="First day (default: 30 days ago)",
 )
+@click.option("--to", "date_to", type=click.DateTime(["%Y-%m-%d"]), help="Last day")
 @click.option(
-    "--token-path", type=click.Path(path_type=Path), help="Path to JWT token file"
+    "--role",
+    type=click.Choice(["seller", "buyer"]),
+    default="seller",
+    show_default=True,
+    help="Your company's role on the invoices",
 )
-@click.option("--json", "output_json", is_flag=True, help="Output as JSON")
-@click.pass_context
-def status(
-    ctx: click.Context,
-    ksef_number: str,
-    nip: str,
-    env: str,
-    token_path: Optional[Path],
-    output_json: bool,
+@click.option("--page", type=click.IntRange(min=0), default=0, show_default=True)
+@ksef_command
+async def list_invoices(
+    client: KsefClient,
+    date_from: datetime | None,
+    date_to: datetime | None,
+    role: str,
+    page: int,
 ) -> None:
-    """Check the status of an invoice by KSeF number."""
-
-    async def _check_status() -> None:
-        try:
-            client = KsefClient(
-                nip=nip,
-                env=KsefEnvironment(env),
-                token_path=token_path,
-            )
-
-            async with client:
-                invoice_status = await client.get_status(ksef_number)
-
-            if output_json:
-                import json
-
-                result = {
-                    "ksef_number": ksef_number,
-                    "status": invoice_status.value,
-                    "timestamp": "2025-01-01T00:00:00Z",  # Would be from actual response
-                }
-                console.print(json.dumps(result, indent=2))
-            else:
-                # Create a nice table
-                table = Table(title="Invoice Status")
-                table.add_column("Field", style="cyan")
-                table.add_column("Value", style="green")
-
-                table.add_row("KSeF Number", ksef_number)
-                table.add_row("Status", invoice_status.value)
-
-                console.print(table)
-
-        except KsefError as e:
-            console.print(f"❌ KSeF Error: {e}", style="red")
-            if ctx.obj.get("verbose") and e.details:
-                console.print(f"Details: {e.details}")
-            sys.exit(1)
-        except Exception as e:
-            console.print(f"💥 Unexpected error: {e}", style="red")
-            if ctx.obj.get("verbose"):
-                import traceback
-
-                console.print(traceback.format_exc())
-            sys.exit(1)
-
-    asyncio.run(_check_status())
+    """List invoices by the day KSeF received them."""
+    result = await client.query_invoices(
+        date_from or datetime.now() - timedelta(days=30),
+        date_to and date_to + timedelta(days=1),
+        subject_type=SubjectType[role.upper()],
+        page=page,
+    )
+    table = Table("KSeF number", "Invoice", "Issued", "Seller", "Buyer", "Gross")
+    for invoice in result.invoices:
+        table.add_row(
+            invoice.ksef_number,
+            invoice.invoice_number,
+            str(invoice.issue_date),
+            invoice.seller.name or invoice.seller.nip,
+            invoice.buyer.name or invoice.buyer.identifier.value,
+            f"{invoice.gross_amount} {invoice.currency}",
+        )
+    console.print(table)
+    if result.has_more:
+        console.print(f"More results: --page {page + 1}")
+    if result.is_truncated:
+        console.print("KSeF limits a search to 10,000 invoices; narrow the dates")
 
 
 @main.command()
-@click.argument("ksef_number")
-@click.option("--nip", required=True, help="Company NIP number")
-@click.option(
-    "--env",
-    type=click.Choice(["test", "prod"]),
-    default="test",
-    help="KSeF environment",
-)
-@click.option(
-    "--token-path", type=click.Path(path_type=Path), help="Path to JWT token file"
-)
-@click.option(
-    "--format",
-    "download_format",
-    type=click.Choice(["pdf", "xml"]),
-    default="pdf",
-    help="Download format",
-)
-@click.option(
-    "--output", "-o", type=click.Path(path_type=Path), help="Output file path"
-)
-@click.pass_context
-def download(
-    ctx: click.Context,
-    ksef_number: str,
-    nip: str,
-    env: str,
-    token_path: Optional[Path],
-    download_format: str,
-    output: Optional[Path],
-) -> None:
-    """Download an invoice by KSeF number."""
-
-    async def _download_invoice() -> None:
-        try:
-            client = KsefClient(
-                nip=nip,
-                env=KsefEnvironment(env),
-                token_path=token_path,
-            )
-
-            with Progress() as progress:
-                task = progress.add_task("Downloading invoice...", total=None)
-
-                async with client:
-                    file_path = await client.download(
-                        ksef_number,
-                        format=InvoiceFormat(download_format),
-                        output_path=output,
-                    )
-
-                progress.update(task, completed=True)
-
-            console.print("✅ Invoice downloaded successfully!")
-            console.print(f"📁 File saved to: [bold green]{file_path}[/bold green]")
-            console.print(f"📊 Size: {file_path.stat().st_size:,} bytes")
-
-        except KsefError as e:
-            console.print(f"❌ KSeF Error: {e}", style="red")
-            if ctx.obj.get("verbose") and e.details:
-                console.print(f"Details: {e.details}")
-            sys.exit(1)
-        except Exception as e:
-            console.print(f"💥 Unexpected error: {e}", style="red")
-            if ctx.obj.get("verbose"):
-                import traceback
-
-                console.print(traceback.format_exc())
-            sys.exit(1)
-
-    asyncio.run(_download_invoice())
+@click.argument("xml_file", type=XML_FILE)
+def validate(xml_file: Path) -> None:
+    """Check an invoice against the official FA(3) schema, offline."""
+    if print_problems(xml_file):
+        sys.exit(1)
+    console.print("Valid FA(3) invoice")
 
 
 @main.command()
-@click.option("--host", default="127.0.0.1", help="Host to bind to")
-@click.option("--port", default=8000, help="Port to bind to")
-@click.pass_context
-def stub_server(ctx: click.Context, host: str, port: int) -> None:
-    """Start a local stub server for testing."""
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8000, show_default=True)
+def stub_server(host: str, port: int) -> None:
+    """Run a local imitation of KSeF for development."""
     try:
-        # Import here to avoid dependency issues if not using stub server
         import uvicorn
 
         from ksef.stub_server import create_app
-
-        console.print(f"🚀 Starting KSeF stub server on {host}:{port}")
-        console.print("📚 Available endpoints:")
-        console.print("  POST /v2/auth/token - Generate test token")
-        console.print("  POST /v2/invoices/send - Send invoice (mock)")
-        console.print("  GET /v1/invoices/{id}/status - Check status (mock)")
-        console.print("  GET /v1/invoices/{id}/download - Download invoice (mock)")
-        console.print("\n🛑 Press Ctrl+C to stop")
-
-        app = create_app()
-        uvicorn.run(app, host=host, port=port, log_level="info")
-
     except ImportError:
-        console.print("❌ Stub server dependencies not installed", style="red")
-        console.print("Run: pip install 'ksef-py[dev]' to enable stub server")
+        errors.print("Run: pip install 'ksef-py[stub]'", style="red", markup=False)
         sys.exit(1)
-    except KeyboardInterrupt:
-        console.print("\n👋 Stub server stopped")
 
-
-@main.command()
-@click.argument("xml_file", type=click.Path(exists=True, path_type=Path))
-@click.pass_context
-def validate(ctx: click.Context, xml_file: Path) -> None:
-    """Validate an invoice XML file against KSeF schema."""
-    try:
-        # This would validate against the official XSD schema
-        console.print(f"🔍 Validating: {xml_file}")
-
-        # For now, just check if it's valid XML
-        import xml.etree.ElementTree as ET
-
-        try:
-            ET.parse(xml_file)
-            console.print("✅ XML is well-formed")
-        except ET.ParseError as e:
-            console.print(f"❌ XML parse error: {e}", style="red")
-            sys.exit(1)
-
-        # TODO: Add proper XSD validation
-        console.print("⚠️  Full XSD validation not yet implemented")
-        console.print("🔧 Coming in next version!")
-
-    except Exception as e:
-        console.print(f"💥 Validation error: {e}", style="red")
-        if ctx.obj.get("verbose"):
-            import traceback
-
-            console.print(traceback.format_exc())
-        sys.exit(1)
+    console.print(f"export KSEF_BASE_URL=http://{host}:{port}/v2 KSEF_TOKEN=anything")
+    uvicorn.run(create_app(), host=host, port=port)
 
 
 if __name__ == "__main__":

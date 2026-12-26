@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [PEP 440](https://peps.python.org/pep-0440/) for versioning.
 
+## [0.2.0]
+
+First version that works with the real KSeF. Rewritten for KSeF API 2.0; not compatible with earlier versions.
+
+### Added
+- Sign-in with a KSeF token, with automatic refresh.
+- Invoice encryption (AES-256-CBC, RSA-OAEP) and waiting for the KSeF number.
+- `get_upo`, `query_invoices` and the `upo` and `list` commands.
+- Offline validation against the official FA(3) schema.
+- The `demo` environment.
+- End-to-end test against the KSeF TEST environment.
+
+### Changed
+- `KsefClient` takes a KSeF `token` instead of `token_path`.
+- `send_invoice` returns `SentInvoice` instead of a string.
+- `get_status(ksef_number)` is now `get_invoice_status(session_reference, invoice_reference)`.
+- `download(...)` is now `get_invoice(ksef_number)` and returns the XML.
+- The stub server implements the API 2.0 endpoints and is installed with `ksef-py[stub]`.
+- Python 3.10 or newer is required.
+
+### Removed
+- PDF download, which API 2.0 does not offer.
+- Placeholder schemas and the script that updated them.
+
 ## [0.1.0a2] — 2026-05-13
 
 ### Added

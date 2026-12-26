@@ -1,4 +1,4 @@
-from typing import Any, Optional
+from typing import Any
 
 
 class KsefError(Exception):
@@ -7,8 +7,8 @@ class KsefError(Exception):
     def __init__(
         self,
         message: str,
-        details: Optional[dict[str, Any]] = None,
-        error_code: Optional[str] = None,
+        details: dict[str, Any] | None = None,
+        error_code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -22,36 +22,28 @@ class KsefError(Exception):
 
 
 class KsefAuthenticationError(KsefError):
-    """Raised when authentication with KSeF API fails."""
-
-    pass
+    """Raised when KSeF rejects the credentials or denies access (HTTP 401/403)."""
 
 
 class KsefValidationError(KsefError):
-    """Raised when request validation fails."""
+    """Raised when KSeF rejects a request as invalid (HTTP 400)."""
 
-    pass
+
+class KsefInvoiceRejectedError(KsefError):
+    """Raised when KSeF processed an invoice and refused it."""
 
 
 class KsefNetworkError(KsefError):
     """Raised when network-related errors occur."""
 
-    pass
+
+class KsefTimeoutError(KsefNetworkError):
+    """Raised when a request or a wait for KSeF processing times out."""
 
 
 class KsefServerError(KsefError):
-    """Raised when KSeF server returns an error."""
-
-    pass
-
-
-class KsefTimeoutError(KsefNetworkError):
-    """Raised when requests timeout."""
-
-    pass
+    """Raised when KSeF returns an unexpected response."""
 
 
 class KsefRateLimitError(KsefError):
-    """Raised when rate limits are exceeded."""
-
-    pass
+    """Raised when the KSeF rate limit is exceeded (HTTP 429)."""

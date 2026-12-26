@@ -1,193 +1,350 @@
+"""In-memory imitation of the KSeF API 2.0 endpoints used by KsefClient.
+
+It decrypts and checks requests like the real API does, but it is not a complete
+KSeF: any token is accepted and nothing is stored between runs.
+"""
+
+import base64
 import uuid
-from datetime import datetime, timedelta
-from typing import Any, Optional
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import Response
-from pydantic import BaseModel
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from lxml import etree
 
-# Module-level storage that persists across requests
-_invoices_store: dict[str, dict[str, Any]] = {}
+from ksef.crypto import RSA_OAEP_SHA256, SymmetricKey, b64, sha256_b64
+from ksef.validation import validate_invoice
 
-
-def clear_storage() -> None:
-    """Clear the invoice storage. Useful for testing."""
-    global _invoices_store
-    _invoices_store.clear()
-
-
-class TokenRequest(BaseModel):
-    """Token generation request."""
-
-    nip: str
-    environment: str
+FA3 = "{http://crd.gov.pl/wzor/2025/06/25/13775/}"
 
 
-class InvoiceRequest(BaseModel):
-    """Invoice send request."""
+@dataclass
+class _Invoice:
+    reference: str
+    session: str
+    content: bytes
+    received: datetime
+    status: dict[str, Any]
+    ksef_number: str | None = None
+    status_checks: int = 0
+    downloads: int = 0
 
-    xml_content: str
-    filename: Optional[str] = None
-    encoding: str = "UTF-8"
+    def field(self, path: str) -> str:
+        return etree.fromstring(self.content).findtext(path) or ""
+
+    @property
+    def unique_key(self) -> tuple[str, ...]:
+        return (
+            self.field(f"{FA3}Podmiot1//{FA3}NIP"),
+            self.field(f"{FA3}Fa/{FA3}RodzajFaktury"),
+            self.field(f"{FA3}Fa/{FA3}P_2"),
+        )
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _reference() -> str:
+    return str(uuid.uuid4()).upper()
+
+
+def _self_signed_certificate(key: rsa.RSAPrivateKey) -> dict[str, Any]:
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "KSeF stub")])
+    valid_from, valid_to = _now() - timedelta(days=1), _now() + timedelta(days=365)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(valid_from)
+        .not_valid_after(valid_to)
+        .sign(key, hashes.SHA256())
+    )
+    public_key_der = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    der = certificate.public_bytes(serialization.Encoding.DER)
+    return {
+        "certificate": b64(der),
+        "certificateId": sha256_b64(der),
+        "publicKeyId": sha256_b64(public_key_der),
+        "validFrom": valid_from.isoformat(),
+        "validTo": valid_to.isoformat(),
+        "usage": ["KsefTokenEncryption", "SymmetricKeyEncryption"],
+    }
+
+
+def _bad_request(code: int, description: str) -> HTTPException:
+    return HTTPException(
+        400,
+        {
+            "title": "Bad Request",
+            "status": 400,
+            "detail": "Żądanie jest nieprawidłowe.",
+            "errors": [{"code": code, "description": description}],
+        },
+    )
 
 
 def create_app() -> FastAPI:
-    """Create and configure FastAPI app."""
-    app = FastAPI(
-        title="KSeF Stub Server",
-        description="Mock implementation of KSeF API for testing",
-        version="1.0.0",
-    )
+    """Create a stub server with its own keys and storage."""
+    app = FastAPI(title="KSeF Stub Server")
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    certificate = _self_signed_certificate(private_key)
 
-    @app.get("/")
-    async def root() -> dict[str, Any]:
-        """Root endpoint with API information."""
+    challenges: dict[str, int] = {}
+    tokens: dict[str, str] = {}
+    sessions: dict[str, SymmetricKey] = {}
+    invoices: dict[str, _Invoice] = {}
+
+    def issue_token(kind: str, lifetime: timedelta) -> dict[str, str]:
+        token = f"stub-{kind}-{uuid.uuid4().hex}"
+        tokens[token] = kind
+        return {"token": token, "validUntil": (_now() + lifetime).isoformat()}
+
+    def require(kind: str) -> Any:
+        def check(authorization: str = Header(default="")) -> None:
+            if tokens.get(authorization.removeprefix("Bearer ")) != kind:
+                raise HTTPException(
+                    401,
+                    {"title": "Unauthorized", "status": 401, "detail": "Brak dostępu."},
+                )
+
+        return Depends(check)
+
+    def decrypt_rsa(value: str) -> bytes:
+        try:
+            return private_key.decrypt(base64.b64decode(value), RSA_OAEP_SHA256)
+        except ValueError:
+            raise _bad_request(21405, "Nie można odszyfrować danych.") from None
+
+    def find_invoice(session: str, reference: str) -> _Invoice:
+        invoice = invoices.get(reference)
+        if invoice is None or invoice.session != session:
+            raise _bad_request(21173, "Brak faktury o podanym identyfikatorze.")
+        return invoice
+
+    @app.exception_handler(HTTPException)
+    async def problem_details(request: Request, error: HTTPException) -> Response:
+        return JSONResponse(error.detail, error.status_code)
+
+    @app.get("/v2/security/public-key-certificates")
+    def public_keys() -> list[dict[str, Any]]:
+        return [certificate]
+
+    @app.post("/v2/auth/challenge")
+    def challenge() -> dict[str, Any]:
+        value, now = _reference(), _now()
+        challenges[value] = int(now.timestamp() * 1000)
         return {
-            "name": "KSeF Stub Server",
-            "version": "1.0.0",
-            "description": "Mock KSeF API for testing ksef-py",
-            "endpoints": {
-                "auth": "/v2/auth/token",
-                "send": "/v2/invoices/send",
-                "status": "/v2/invoices/{ksef_number}/status",
-                "download": "/v2/invoices/{ksef_number}/download",
-            },
+            "challenge": value,
+            "timestamp": now.isoformat(),
+            "timestampMs": challenges[value],
+            "clientIp": "127.0.0.1",
         }
 
-    @app.post("/v2/auth/token")
-    async def generate_token(request: TokenRequest) -> dict[str, str]:
-        """Mock token generation endpoint."""
-        if len(request.nip) != 10 or not request.nip.isdigit():
-            raise HTTPException(status_code=400, detail="Invalid NIP format")
-
-        if request.environment not in ["test", "prod"]:
-            raise HTTPException(status_code=400, detail="Invalid environment")
-
-        # Generate mock JWT token
-        token = f"mock.jwt.token.{uuid.uuid4().hex[:16]}"
-        expires_at = datetime.now() + timedelta(hours=1)
-
-        return {
-            "token": token,
-            "expires_at": expires_at.isoformat(),
-            "session_token": f"session_{uuid.uuid4().hex[:8]}",
-        }
-
-    @app.post("/v2/invoices/send")
-    async def send_invoice(
-        invoice_request: InvoiceRequest,
-        authorization: str = Header(...),
-    ) -> dict[str, str]:
-        """Mock invoice send endpoint."""
-        if not authorization.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Invalid authorization header")
-
-        token = authorization.replace("Bearer ", "")
-        if not token.startswith("mock.jwt.token"):
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        # Validate basic XML structure
-        if not invoice_request.xml_content.strip().startswith("<?xml"):
-            raise HTTPException(status_code=400, detail="Invalid XML format")
-
-        # Generate mock KSeF number
-        ksef_number = f"KSEF:2025:PL/{uuid.uuid4().hex[:10].upper()}"
-
-        # Store invoice data in module-level storage
-        _invoices_store[ksef_number] = {
-            "xml_content": invoice_request.xml_content,
-            "filename": invoice_request.filename,
-            "status": "Accepted",
-            "timestamp": datetime.now().isoformat(),
-            "processing_code": "200",
-            "processing_description": "Invoice processed successfully",
-        }
-
-        return {
-            "ksef_number": ksef_number,
-            "timestamp": datetime.now().isoformat(),
-            "processing_code": "200",
-            "processing_description": "Invoice submitted successfully",
-        }
-
-    @app.get("/v2/invoices/{ksef_number:path}/status")
-    async def get_invoice_status(
-        ksef_number: str,
-        authorization: str = Header(...),
-    ) -> dict[str, Any]:
-        """Mock invoice status endpoint."""
-        if not authorization.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Invalid authorization header")
-
-        if ksef_number not in _invoices_store:
-            raise HTTPException(status_code=404, detail="Invoice not found")
-
-        invoice_data = _invoices_store[ksef_number]
-
-        return {
-            "ksef_number": ksef_number,
-            "status": invoice_data["status"],
-            "timestamp": invoice_data["timestamp"],
-            "processing_code": invoice_data.get("processing_code"),
-            "processing_description": invoice_data.get("processing_description"),
-            "acquisition_timestamp": invoice_data["timestamp"],
-            "download_url": f"/v2/invoices/{ksef_number}/download",
-        }
-
-    @app.get("/v2/invoices/{ksef_number:path}/download")
-    async def download_invoice(
-        ksef_number: str,
-        format: str = "pdf",
-        authorization: str = Header(...),
-    ) -> Response:
-        """Mock invoice download endpoint."""
-        if not authorization.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Invalid authorization header")
-
-        if ksef_number not in _invoices_store:
-            raise HTTPException(status_code=404, detail="Invoice not found")
-
-        if format not in ["pdf", "xml"]:
-            raise HTTPException(status_code=400, detail="Invalid format")
-
-        invoice_data = _invoices_store[ksef_number]
-
-        if format == "xml":
-            content = invoice_data["xml_content"].encode("utf-8")
-            media_type = "application/xml"
-            filename = f"{ksef_number}.xml"
-        else:
-            # Mock PDF content
-            content = (
-                b"%PDF-1.4\n1 0 obj\n<<\n/Type /Catalog\n/Pages 2 0 R\n>>\nendobj\n"
-            )
-            content += f"Mock PDF content for {ksef_number}".encode()
-            media_type = "application/pdf"
-            filename = f"{ksef_number}.pdf"
-
-        return Response(
-            content=content,
-            media_type=media_type,
-            headers={
-                "Content-Disposition": f"attachment; filename={filename}",
-                "Content-Length": str(len(content)),
-            },
+    @app.post("/v2/auth/ksef-token", status_code=202)
+    def authenticate(body: dict[str, Any]) -> dict[str, Any]:
+        timestamp = challenges.pop(body["challenge"], None)
+        token, _, token_timestamp = (
+            decrypt_rsa(body["encryptedToken"]).decode().rpartition("|")
         )
-
-    @app.get("/health")
-    async def health_check() -> dict[str, Any]:
-        """Health check endpoint."""
+        if timestamp is None or not token or token_timestamp != str(timestamp):
+            raise _bad_request(21301, "Nieprawidłowy challenge lub token.")
         return {
-            "status": "healthy",
-            "timestamp": datetime.now().isoformat(),
-            "invoices_count": len(_invoices_store),
+            "referenceNumber": _reference(),
+            "authenticationToken": issue_token("operation", timedelta(minutes=10)),
+        }
+
+    @app.get("/v2/auth/{reference}", dependencies=[require("operation")])
+    def authentication_status(reference: str) -> dict[str, Any]:
+        return {
+            "status": {
+                "code": 200,
+                "description": "Uwierzytelnianie zakończone sukcesem",
+            }
+        }
+
+    @app.post("/v2/auth/token/redeem", dependencies=[require("operation")])
+    def redeem() -> dict[str, Any]:
+        return {
+            "accessToken": issue_token("access", timedelta(minutes=15)),
+            "refreshToken": issue_token("refresh", timedelta(days=7)),
+        }
+
+    @app.post("/v2/auth/token/refresh", dependencies=[require("refresh")])
+    def refresh() -> dict[str, Any]:
+        return {"accessToken": issue_token("access", timedelta(minutes=15))}
+
+    @app.post("/v2/sessions/online", status_code=201, dependencies=[require("access")])
+    def open_session(body: dict[str, Any]) -> dict[str, Any]:
+        encryption = body["encryption"]
+        reference = _reference()
+        sessions[reference] = SymmetricKey(
+            key=decrypt_rsa(encryption["encryptedSymmetricKey"]),
+            iv=base64.b64decode(encryption["initializationVector"]),
+        )
+        valid_until = _now() + timedelta(hours=12)
+        return {"referenceNumber": reference, "validUntil": valid_until.isoformat()}
+
+    @app.post(
+        "/v2/sessions/online/{session}/invoices",
+        status_code=202,
+        dependencies=[require("access")],
+    )
+    def send_invoice(session: str, body: dict[str, Any]) -> dict[str, Any]:
+        if session not in sessions:
+            raise _bad_request(21180, "Sesja nie istnieje lub została zamknięta.")
+        encrypted = base64.b64decode(body["encryptedInvoiceContent"])
+        if sha256_b64(encrypted) != body["encryptedInvoiceHash"]:
+            raise _bad_request(21402, "Nieprawidłowy skrót zaszyfrowanej faktury.")
+        try:
+            content = sessions[session].decrypt(encrypted)
+        except ValueError:
+            raise _bad_request(21405, "Nie można odszyfrować faktury.") from None
+        if (sha256_b64(content), len(content)) != (
+            body["invoiceHash"],
+            body["invoiceSize"],
+        ):
+            raise _bad_request(21402, "Nieprawidłowy skrót lub rozmiar faktury.")
+
+        invoice = _Invoice(_reference(), session, content, _now(), status={})
+        problems = validate_invoice(content)
+        duplicate = None
+        if not problems:
+            duplicate = next(
+                (
+                    i
+                    for i in invoices.values()
+                    if i.ksef_number and i.unique_key == invoice.unique_key
+                ),
+                None,
+            )
+        if problems:
+            invoice.status = {
+                "code": 450,
+                "description": "Błąd weryfikacji semantyki dokumentu faktury",
+                "details": problems,
+            }
+        elif duplicate:
+            invoice.status = {
+                "code": 440,
+                "description": "Duplikat faktury",
+                "extensions": {
+                    "originalSessionReferenceNumber": duplicate.session,
+                    "originalKsefNumber": duplicate.ksef_number,
+                },
+            }
+        else:
+            invoice.status = {"code": 200, "description": "Sukces"}
+            invoice.ksef_number = (
+                f"{invoice.unique_key[0]}-{invoice.received:%Y%m%d}"
+                f"-{uuid.uuid4().hex[:12].upper()}-00"
+            )
+        invoices[invoice.reference] = invoice
+        return {"referenceNumber": invoice.reference}
+
+    @app.post(
+        "/v2/sessions/online/{session}/close",
+        status_code=204,
+        dependencies=[require("access")],
+    )
+    def close_session(session: str) -> None:
+        if sessions.pop(session, None) is None:
+            raise _bad_request(21180, "Sesja nie istnieje lub została zamknięta.")
+
+    @app.get(
+        "/v2/sessions/{session}/invoices/{reference}", dependencies=[require("access")]
+    )
+    def invoice_status(session: str, reference: str) -> dict[str, Any]:
+        invoice = find_invoice(session, reference)
+        invoice.status_checks += 1
+        result: dict[str, Any] = {
+            "ordinalNumber": 1,
+            "referenceNumber": reference,
+            "invoiceHash": sha256_b64(invoice.content),
+            "invoicingDate": invoice.received.isoformat(),
+        }
+        # Like the real API, make clients wait for the result.
+        if invoice.status_checks == 1:
+            return result | {
+                "status": {"code": 150, "description": "Trwa przetwarzanie"}
+            }
+        return result | {"status": invoice.status, "ksefNumber": invoice.ksef_number}
+
+    @app.get(
+        "/v2/sessions/{session}/invoices/{reference}/upo",
+        dependencies=[require("access")],
+    )
+    def upo(session: str, reference: str) -> Response:
+        invoice = find_invoice(session, reference)
+        if invoice.ksef_number is None:
+            raise _bad_request(21178, "Nie znaleziono UPO.")
+        xml = f"<Potwierdzenie>{invoice.ksef_number}</Potwierdzenie>"
+        return Response(xml, media_type="application/xml")
+
+    @app.get("/v2/invoices/ksef/{ksef_number}", dependencies=[require("access")])
+    def get_invoice(ksef_number: str) -> Response:
+        for invoice in invoices.values():
+            if invoice.ksef_number == ksef_number:
+                invoice.downloads += 1
+                if invoice.downloads == 1:
+                    raise _bad_request(21165, "Faktura nie jest jeszcze dostępna.")
+                return Response(invoice.content, media_type="application/xml")
+        raise _bad_request(21164, "Faktura o podanym identyfikatorze nie istnieje.")
+
+    @app.post("/v2/invoices/query/metadata", dependencies=[require("access")])
+    def query(
+        body: dict[str, Any], pageOffset: int = 0, pageSize: int = 10
+    ) -> dict[str, Any]:
+        date_from = datetime.fromisoformat(body["dateRange"]["from"])
+        date_to = datetime.fromisoformat(
+            body["dateRange"].get("to") or _now().isoformat()
+        )
+        found = [
+            i
+            for i in invoices.values()
+            if i.ksef_number and date_from <= i.received <= date_to
+        ]
+        start = pageOffset * pageSize
+        return {
+            "hasMore": len(found) > start + pageSize,
+            "isTruncated": False,
+            "invoices": [_metadata(i) for i in found[start : start + pageSize]],
         }
 
     return app
 
 
-if __name__ == "__main__":
-    import uvicorn
-
-    app = create_app()
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="info")
+def _metadata(invoice: _Invoice) -> dict[str, Any]:
+    gross = float(invoice.field(f"{FA3}Fa/{FA3}P_15"))
+    net = float(invoice.field(f"{FA3}Fa/{FA3}P_13_1") or gross)
+    return {
+        "ksefNumber": invoice.ksef_number,
+        "invoiceNumber": invoice.field(f"{FA3}Fa/{FA3}P_2"),
+        "issueDate": invoice.field(f"{FA3}Fa/{FA3}P_1"),
+        "invoicingDate": invoice.received.isoformat(),
+        "seller": {
+            "nip": invoice.field(f"{FA3}Podmiot1//{FA3}NIP"),
+            "name": invoice.field(f"{FA3}Podmiot1//{FA3}Nazwa"),
+        },
+        "buyer": {
+            "identifier": {
+                "type": "Nip",
+                "value": invoice.field(f"{FA3}Podmiot2//{FA3}NIP"),
+            },
+            "name": invoice.field(f"{FA3}Podmiot2//{FA3}Nazwa"),
+        },
+        "netAmount": net,
+        "vatAmount": round(gross - net, 2),
+        "grossAmount": gross,
+        "currency": invoice.field(f"{FA3}Fa/{FA3}KodWaluty"),
+        "invoiceType": "Vat",
+    }

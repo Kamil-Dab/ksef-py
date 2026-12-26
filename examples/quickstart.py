@@ -1,37 +1,38 @@
 #!/usr/bin/env python3
-"""Quickstart for ksef-py — load a sample FA(3) invoice and send it (sync).
+"""Send the sample FA(3) invoice and save its official receipt (UPO).
 
-Set ``KSEF_NIP`` to use your own NIP; otherwise the placeholder ``1234567890``
-is used. For real submission, generate a JWT and point ``token_path`` at it.
+Set KSEF_NIP and KSEF_TOKEN, and use the same NIP as the seller in the invoice.
+To try it offline, run `ksef stub-server` and set KSEF_BASE_URL as it prints.
 """
 
+import asyncio
 import os
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from ksef import KsefClient
+from ksef import KsefClient, validate_invoice
 
 SAMPLE_INVOICE = Path(__file__).parent / "sample_invoice_FA3.xml"
 
 
-def main() -> None:
-    nip = os.environ.get("KSEF_NIP", "1234567890")
+async def main() -> None:
+    xml = SAMPLE_INVOICE.read_bytes()
+    problems = validate_invoice(xml)
+    if problems:
+        raise SystemExit("\n".join(problems))
 
-    tokens_dir = Path.home() / ".ksef"
-    tokens_dir.mkdir(exist_ok=True)
+    async with KsefClient(
+        nip=os.environ["KSEF_NIP"],
+        token=os.environ["KSEF_TOKEN"],
+        env="test",
+        base_url=os.environ.get("KSEF_BASE_URL"),
+    ) as client:
+        sent = await client.send_invoice(xml)
+        print(f"KSeF number: {sent.ksef_number}")
 
-    client = KsefClient(nip=nip, env="test", token_path=tokens_dir / "ksef.jwt")
-
-    xml_content = SAMPLE_INVOICE.read_text(encoding="utf-8")
-    root = ET.fromstring(xml_content)
-    print(f"Loaded {len(xml_content)} chars, root element: {root.tag}")
-
-    ksef_number = client.send_invoice_sync(xml_content, filename=SAMPLE_INVOICE.name)
-    print(f"KSeF number: {ksef_number}")
-
-    status = client.get_status_sync(ksef_number)
-    print(f"Status: {status.value}")
+        upo = await client.get_upo(sent.session_reference, sent.invoice_reference)
+        Path("upo.xml").write_bytes(upo)
+        print("Receipt saved to upo.xml")
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

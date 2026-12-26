@@ -1,206 +1,298 @@
-"""Tests for KsefClient."""
+import json
+from datetime import datetime, timedelta, timezone
 
-from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, patch
-
+import httpx
 import pytest
 
-from ksef import KsefClient
-from ksef.exceptions import KsefAuthenticationError, KsefValidationError
-from ksef.models import InvoiceStatus, KsefEnvironment
+import ksef.client
+from ksef import (
+    KsefAuthenticationError,
+    KsefClient,
+    KsefInvoiceRejectedError,
+    KsefNetworkError,
+    KsefRateLimitError,
+    KsefServerError,
+    KsefTimeoutError,
+    KsefValidationError,
+)
+from ksef.models import TokenInfo
+from tests.conftest import NIP
 
 
-class TestKsefClient:
-    """Test cases for KsefClient."""
+class Intercept(httpx.AsyncBaseTransport):
+    """Pass requests to the client's transport, except those a handler answers."""
 
-    def test_client_initialization(self, test_nip):
-        """Test client initialization with default parameters."""
-        client = KsefClient(nip=test_nip)
+    def __init__(self, client: KsefClient, handler) -> None:
+        self.inner = client._transport
+        self.handler = handler
+        self.requests: list[str] = []
+        client._transport = self
 
-        assert client.credentials.nip == test_nip
-        assert client.credentials.environment == KsefEnvironment.TEST
-        assert client.config is not None
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v2")
+        self.requests.append(f"{request.method} {path}")
+        response = self.handler(request.method, path)
+        return response or await self.inner.handle_async_request(request)
 
-    def test_client_initialization_with_env(self, test_nip):
-        """Test client initialization with specific environment."""
-        client = KsefClient(nip=test_nip, env="prod")
 
-        assert client.credentials.environment == KsefEnvironment.PROD
+def count(intercept: Intercept, request: str) -> int:
+    return intercept.requests.count(request)
 
-    def test_nip_validation(self):
-        """Test NIP validation in credentials."""
-        # Valid NIP
-        client = KsefClient(nip="1234567890")
-        assert client.credentials.nip == "1234567890"
 
-        # NIP with formatting (should be cleaned)
-        client = KsefClient(nip="123-456-78-90")
-        assert client.credentials.nip == "1234567890"
+@pytest.mark.parametrize("nip", ["5265877635", "526-587-76-35", "526 587 76 35"])
+def test_nip_separators_are_ignored(nip):
+    assert KsefClient(nip, "token").nip == NIP
 
-        # Invalid NIP length
-        with pytest.raises(ValueError, match="NIP must contain exactly 10 digits"):
-            KsefClient(nip="123456789")
 
-    @pytest.mark.asyncio
-    async def test_generate_token_success(self, ksef_client, mock_httpx_client):
-        """Test successful token generation."""
-        mock_response = AsyncMock()
-        mock_response.status_code = 200
-        mock_response.json = lambda: {
-            "token": "test.jwt.token",
-            "expires_at": (datetime.now() + timedelta(hours=1)).isoformat(),
-        }
-        mock_httpx_client.post.return_value = mock_response
+@pytest.mark.parametrize("nip", ["", "123456789", "12345678901", "PL5265877635"])
+def test_invalid_nip(nip):
+    with pytest.raises(ValueError, match="10 digits"):
+        KsefClient(nip, "token")
 
-        token_response = await ksef_client.generate_token()
 
-        assert token_response.token == "test.jwt.token"
-        assert token_response.expires_at > datetime.now()
-        mock_httpx_client.post.assert_called_once()
+@pytest.mark.parametrize(
+    ("env", "url"),
+    [
+        ("test", "https://api-test.ksef.mf.gov.pl/v2"),
+        ("demo", "https://api-demo.ksef.mf.gov.pl/v2"),
+        ("prod", "https://api.ksef.mf.gov.pl/v2"),
+    ],
+)
+def test_environment_urls(env, url):
+    assert KsefClient(NIP, "token", env).base_url == url
 
-    @pytest.mark.asyncio
-    async def test_generate_token_auth_error(self, ksef_client, mock_httpx_client):
-        """Test token generation with authentication error."""
-        mock_response = AsyncMock()
-        mock_response.status_code = 401
-        mock_response.json.return_value = {"error": "Invalid credentials"}
-        mock_response.content = b'{"error": "Invalid credentials"}'
-        mock_httpx_client.post.return_value = mock_response
 
-        with pytest.raises(KsefAuthenticationError):
-            await ksef_client.generate_token()
+async def test_send_and_fetch_invoice(client, invoice):
+    async with client:
+        sent = await client.send_invoice(invoice)
+        assert sent.ksef_number.startswith(f"{NIP}-")
+        assert await client.get_invoice(sent.ksef_number) == invoice
 
-    @pytest.mark.asyncio
-    async def test_send_invoice_success(
-        self, ksef_client, mock_httpx_client, sample_xml_invoice
-    ):
-        """Test successful invoice sending."""
-        # Mock token generation
-        token_response = AsyncMock()
-        token_response.status_code = 200
-        token_response.json = lambda: {
-            "token": "test.jwt.token",
-            "expires_at": (datetime.now() + timedelta(hours=1)).isoformat(),
-        }
+        references = (sent.session_reference, sent.invoice_reference)
+        status = await client.get_invoice_status(*references)
+        assert status.is_accepted
+        assert status.ksef_number == sent.ksef_number
+        assert sent.ksef_number.encode() in await client.get_upo(*references)
 
-        # Mock invoice send
-        send_response = AsyncMock()
-        send_response.status_code = 201
-        send_response.json = lambda: {"ksef_number": "KSEF:2025:PL/1234567890/ABC123"}
 
-        # Configure the mock to return different responses for different calls
-        def post_side_effect(*args, **kwargs):
-            if "/v2/auth/token" in str(args):
-                return token_response
-            elif "/v2/invoices/send" in str(args):
-                return send_response
-            return AsyncMock()
+async def test_text_is_sent_as_utf8(client, invoice):
+    async with client:
+        sent = await client.send_invoice(invoice.decode("utf-8"))
+        assert await client.get_invoice(sent.ksef_number) == invoice
 
-        mock_httpx_client.post.side_effect = post_side_effect
 
-        ksef_number = await ksef_client.send_invoice(sample_xml_invoice)
+def test_sync_methods_can_be_called_repeatedly(client, invoice):
+    sent = client.send_invoice_sync(invoice)
+    assert client.get_invoice_sync(sent.ksef_number) == invoice
+    assert client.get_upo_sync(sent.session_reference, sent.invoice_reference)
 
-        assert ksef_number == "KSEF:2025:PL/1234567890/ABC123"
-        assert mock_httpx_client.post.call_count == 2
 
-    @pytest.mark.asyncio
-    async def test_send_invoice_validation_error(self, ksef_client, mock_httpx_client):
-        """Test invoice sending with validation error."""
-        # Mock token generation (successful)
-        token_response = AsyncMock()
-        token_response.status_code = 200
-        token_response.json = lambda: {
-            "token": "test.jwt.token",
-            "expires_at": (datetime.now() + timedelta(hours=1)).isoformat(),
-        }
+async def test_query_invoices(client, invoice):
+    async with client:
+        sent = await client.send_invoice(invoice)
+        page = await client.query_invoices(datetime.now() - timedelta(hours=1))
+        assert not page.has_more
+        [found] = page.invoices
+        assert found.ksef_number == sent.ksef_number
+        assert found.invoice_number == "FV/2026/02/001"
+        assert found.gross_amount == 1230
 
-        # Mock invoice send (validation error)
-        send_response = AsyncMock()
-        send_response.status_code = 400
-        send_response.json = lambda: {"error": "Invalid XML"}
-        send_response.content = b'{"error": "Invalid XML"}'
+        old = await client.query_invoices(
+            datetime.now() - timedelta(hours=2), datetime.now() - timedelta(hours=1)
+        )
+        assert old.invoices == []
 
-        def post_side_effect(*args, **kwargs):
-            if "/v1/auth/token" in str(args):
-                return token_response
-            elif "/v1/invoices/send" in str(args):
-                return send_response
-            return AsyncMock()
 
-        mock_httpx_client.post.side_effect = post_side_effect
+async def test_invalid_invoice_is_rejected(client):
+    async with client:
+        with pytest.raises(KsefInvoiceRejectedError) as error:
+            await client.send_invoice("<Faktura/>")
+    assert error.value.error_code == "450"
+    assert error.value.details["session_reference"]
+    assert error.value.details["invoice_reference"]
 
-        with pytest.raises(KsefValidationError):
-            await ksef_client.send_invoice("<invalid>xml</invalid>")
 
-    @pytest.mark.asyncio
-    async def test_get_status_success(
-        self, ksef_client, mock_httpx_client, test_ksef_number
-    ):
-        """Test successful status check."""
-        # Mock token generation
-        token_response = AsyncMock()
-        token_response.status_code = 200
-        token_response.json = lambda: {
-            "token": "test.jwt.token",
-            "expires_at": (datetime.now() + timedelta(hours=1)).isoformat(),
-        }
-        mock_httpx_client.post.return_value = token_response
+async def test_duplicate_reports_the_original(client, invoice):
+    async with client:
+        sent = await client.send_invoice(invoice)
+        with pytest.raises(KsefInvoiceRejectedError) as error:
+            await client.send_invoice(invoice)
+    assert error.value.error_code == "440"
+    assert error.value.details["originalKsefNumber"] == sent.ksef_number
 
-        # Mock status check
-        status_response = AsyncMock()
-        status_response.status_code = 200
-        status_response.json = lambda: {
-            "status": "Accepted",
-            "timestamp": datetime.now().isoformat(),
-        }
-        mock_httpx_client.get.return_value = status_response
 
-        status = await ksef_client.get_status(test_ksef_number)
+async def test_connection_lost_after_upload_keeps_references(client, invoice):
+    def fail_status(method, path):
+        if method == "GET" and "/invoices/" in path:
+            raise httpx.ConnectError("lost")
 
-        assert status == InvoiceStatus.ACCEPTED
-        mock_httpx_client.get.assert_called_once()
+    intercept = Intercept(client, fail_status)
+    async with client:
+        with pytest.raises(KsefNetworkError) as error:
+            await client.send_invoice(invoice)
+        details = error.value.details
+        intercept.handler = lambda method, path: None
+        await client.get_invoice_status(
+            details["session_reference"], details["invoice_reference"]
+        )
 
-    @pytest.mark.asyncio
-    async def test_download_success(
-        self, ksef_client, mock_httpx_client, test_ksef_number, tmp_path
-    ):
-        """Test successful invoice download."""
-        # Mock token generation
-        token_response = AsyncMock()
-        token_response.status_code = 200
-        token_response.json = lambda: {
-            "token": "test.jwt.token",
-            "expires_at": (datetime.now() + timedelta(hours=1)).isoformat(),
-        }
-        mock_httpx_client.post.return_value = token_response
 
-        # Mock download
-        download_response = AsyncMock()
-        download_response.status_code = 200
-        download_response.content = b"PDF content here"
-        mock_httpx_client.get.return_value = download_response
+async def test_failed_upload_is_not_repeated_and_closes_session(client, invoice):
+    def fail_upload(method, path):
+        if method == "POST" and path.endswith("/invoices"):
+            raise httpx.ReadTimeout("slow")
 
-        # Use tmp_path for output
-        output_path = tmp_path / "test_invoice.pdf"
+    intercept = Intercept(client, fail_upload)
+    async with client:
+        with pytest.raises(KsefTimeoutError) as error:
+            await client.send_invoice(invoice)
+    session = error.value.details["session_reference"]
+    assert count(intercept, f"POST /sessions/online/{session}/invoices") == 1
+    assert count(intercept, f"POST /sessions/online/{session}/close") == 1
 
-        with patch("pathlib.Path.write_bytes") as mock_write:
-            result_path = await ksef_client.download(
-                test_ksef_number, output_path=output_path
-            )
 
-            mock_write.assert_called_once_with(b"PDF content here")
-            assert result_path == output_path
+async def test_failing_to_close_session_does_not_hide_success(client, invoice):
+    Intercept(client, lambda m, p: httpx.Response(500) if "/close" in p else None)
+    async with client:
+        assert (await client.send_invoice(invoice)).ksef_number
 
-    @pytest.mark.asyncio
-    async def test_context_manager(self, ksef_client):
-        """Test async context manager functionality."""
-        async with ksef_client as client:
-            assert client is ksef_client
 
-        # Client should be closed after context
-        assert ksef_client._async_client is None
+async def test_processing_timeout(client, invoice):
+    client._poll_interval, client._poll_timeout = 1, 0
+    async with client:
+        with pytest.raises(KsefTimeoutError, match="invoice processing") as error:
+            await client.send_invoice(invoice)
+    assert error.value.details["invoice_reference"]
 
-    # def test_sync_wrapper_methods(self, ksef_client, sample_xml_invoice):
-    #     """Test synchronous wrapper methods."""
-    #     # Skip this test for now due to asyncio.run() issues in test environment
-    #     pass
+
+async def test_download_timeout(client, invoice):
+    async with client:
+        sent = await client.send_invoice(invoice)
+        client._poll_interval, client._poll_timeout = 1, 0
+        with pytest.raises(KsefTimeoutError, match="storing the invoice"):
+            await client.get_invoice(sent.ksef_number)
+
+
+async def test_authenticates_once(client, invoice):
+    intercept = Intercept(client, lambda method, path: None)
+    async with client:
+        await client.send_invoice(invoice)
+        await client.query_invoices(datetime.now())
+    assert count(intercept, "POST /auth/ksef-token") == 1
+
+
+async def test_expired_access_token_is_refreshed(client):
+    intercept = Intercept(client, lambda method, path: None)
+    async with client:
+        await client.query_invoices(datetime.now())
+        client._access_token = TokenInfo(
+            token="old", valid_until=datetime.now(timezone.utc)
+        )
+        await client.query_invoices(datetime.now())
+    assert count(intercept, "POST /auth/token/refresh") == 1
+    assert count(intercept, "POST /auth/ksef-token") == 1
+
+
+async def test_rejected_refresh_token_falls_back_to_authentication(client):
+    intercept = Intercept(client, lambda method, path: None)
+    client._refresh_token = TokenInfo(
+        token="revoked", valid_until=datetime.now(timezone.utc) + timedelta(days=1)
+    )
+    async with client:
+        await client.query_invoices(datetime.now())
+    assert count(intercept, "POST /auth/ksef-token") == 1
+
+
+async def test_failed_authentication(client):
+    status = {
+        "code": 450,
+        "description": "Uwierzytelnianie zakończone niepowodzeniem",
+        "details": ["Nieprawidłowy token"],
+    }
+
+    def reject(method, path):
+        if method == "GET" and path.startswith("/auth/"):
+            return httpx.Response(200, json={"status": status})
+
+    Intercept(client, reject)
+    async with client:
+        with pytest.raises(KsefAuthenticationError, match="Nieprawidłowy token") as e:
+            await client.query_invoices(datetime.now())
+    assert e.value.error_code == "450"
+
+
+async def test_bad_request_details(client):
+    async with client:
+        with pytest.raises(KsefValidationError, match="nie istnieje") as error:
+            await client.get_invoice(f"{NIP}-20260201-0100001AF629-AF")
+    assert error.value.error_code == "21164"
+
+
+@pytest.mark.parametrize("number", ["", "../tokens", "5265877635-20260201"])
+async def test_malformed_ksef_number(client, number):
+    with pytest.raises(ValueError, match="Invalid KSeF number"):
+        await client.get_invoice(number)
+
+
+async def test_forbidden(client):
+    problem = {"detail": "Brak uprawnień", "reasonCode": "missing-permissions"}
+    Intercept(
+        client,
+        lambda m, p: httpx.Response(403, json=problem) if "/query/" in p else None,
+    )
+    async with client:
+        with pytest.raises(KsefAuthenticationError, match="Brak uprawnień") as error:
+            await client.query_invoices(datetime.now())
+    assert error.value.error_code == "missing-permissions"
+
+
+async def test_server_error_without_json(client):
+    Intercept(
+        client,
+        lambda m, p: httpx.Response(502, text="<html>") if "/query/" in p else None,
+    )
+    async with client:
+        with pytest.raises(KsefServerError, match="HTTP 502"):
+            await client.query_invoices(datetime.now())
+
+
+async def test_rate_limit_is_retried(client, monkeypatch):
+    waits = []
+
+    async def record(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(ksef.client.asyncio, "sleep", record)
+    responses = [httpx.Response(429, headers={"Retry-After": "7"})]
+    Intercept(
+        client, lambda m, p: responses.pop() if "/query/" in p and responses else None
+    )
+    async with client:
+        await client.query_invoices(datetime.now())
+    assert waits == [7]
+
+
+async def test_long_rate_limit_is_raised_immediately(client):
+    limited = httpx.Response(429, headers={"Retry-After": "3600"}, json={"detail": "x"})
+    intercept = Intercept(client, lambda m, p: limited if "/query/" in p else None)
+    async with client:
+        with pytest.raises(KsefRateLimitError):
+            await client.query_invoices(datetime.now())
+    assert count(intercept, "POST /invoices/query/metadata") == 1
+
+
+async def test_secrets_are_not_sent_in_plain_text(client, invoice):
+    bodies = []
+
+    class Recorder(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            bodies.append(await request.aread())
+            return await inner.handle_async_request(request)
+
+    inner, client._transport = client._transport, Recorder()
+    async with client:
+        await client.send_invoice(invoice)
+    sent = b"".join(bodies)
+    assert b"secret-token" not in sent
+    assert "Usługi programistyczne".encode() not in sent
+    assert any("encryptedInvoiceContent" in json.loads(b) for b in bodies if b)
